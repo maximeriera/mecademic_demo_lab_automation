@@ -83,7 +83,7 @@ variables:
     reset_on: prod_start
     description: Parts processed since production start.
 
-  tray_id:
+  change_id:
     type: int
     default: 1
     value: 1
@@ -92,41 +92,5 @@ variables:
     # Optional per-entry reset override.
     # If present, this list is used instead of settings.default_reset_events.
     # You can also set: reset_on: none
-    reset_on: prod_start
+    reset_on: initialize
     description: Tray identifier for current production cycle.
-
-  pick_position_x:
-    type: float
-    default: 0.0
-    value: 0.0
-    editable_when_idle: false
-
-    # Optional per-entry reset override.
-    # If present, this list is used instead of settings.default_reset_events.
-    # You can also set: reset_on: none
-    reset_on: prod_start
-    description: Pick position X for current part.
-
-  pick_position_y:
-    type: float
-    default: 0.0
-    value: 0.0
-    editable_when_idle: false
-
-    # Optional per-entry reset override.
-    # If present, this list is used instead of settings.default_reset_events.
-    # You can also set: reset_on: none
-    reset_on: prod_start
-    description: Pick position Y for current part.
-
-  inspection_result:
-    type: str
-    default: "NOK"
-    value: "NOK"
-    editable_when_idle: false
-
-    # Optional per-entry reset override.
-    # If present, this list is used instead of settings.default_reset_events.
-    # You can also set: reset_on: none
-    reset_on: prod_start
-    description: Inspection result for current production cycle.
