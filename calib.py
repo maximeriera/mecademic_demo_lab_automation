@@ -1,17 +1,24 @@
 import sys
 import os
 
+"""Calibration task entrypoint.
+
+This workspace currently keeps calibration as a placeholder hook so the host
+application can expose a consistent task surface.
+"""
+
 # Ensure mecademic_demo_app is in the Python path for standalone execution
 app_path = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', 'mecademic_demo_app'))
 if app_path not in sys.path:
     sys.path.insert(0, app_path)
 
 from devices import Device
-from devices import MecaRobot, AsyrilEyePlus
 from typing import Dict
+
 
 def calib(devices: Dict[str, Device]) -> None:
     """Run the 4-point camera-to-robot calibration routine."""
+    _ = devices
     return
 
 if __name__ == '__main__':

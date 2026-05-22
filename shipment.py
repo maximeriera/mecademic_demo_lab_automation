@@ -10,13 +10,14 @@ from devices.MecaRobot import MecaRobot
 from devices import Device
 from typing import Dict
 
+
 def shipment(devices: Dict[str, Device]) -> None:
     """Logic for SHIPMENT task."""
-    dispenser:MecaRobot = devices["meca_500_1"]
-    nester:MecaRobot = devices["meca_500_2"]
-    changer:MecaRobot = devices["meca_500_3"]
-    
-    
+    dispenser: MecaRobot = devices["meca_500_1"]
+    nester: MecaRobot = devices["meca_500_2"]
+    changer: MecaRobot = devices["meca_500_3"]
+
+    # Park robots in shipment-ready poses and leave grippers open where needed.
     dispenser.api.MoveJoints(0, -60, 40, 0, 20, 0)
 
     nester.api.GripperOpen()

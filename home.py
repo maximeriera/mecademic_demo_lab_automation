@@ -14,14 +14,15 @@ from devices.api import PlanarMotorApi as pmp
 
 from typing import Dict
 
+
 def home(devices: Dict[str, Device]) -> None:
     """Logic for HOME task."""
-    dispenser:MecaRobot = devices["meca_500_1"]
-    nester:MecaRobot = devices["meca_500_2"]
-    changer:MecaRobot = devices["meca_500_3"]
-    
-    planar_motor:PlanarMotor = devices["planar_motor_1"]
+    dispenser: MecaRobot = devices["meca_500_1"]
+    nester: MecaRobot = devices["meca_500_2"]
+    changer: MecaRobot = devices["meca_500_3"]
+    planar_motor: PlanarMotor = devices["planar_motor_1"]
 
+    # Move each robot to a known-safe start pose for the demo.
     dispenser.api.MoveJoints(0, 0, 0, 0, 0, 0)
 
     nester.api.GripperOpen()
@@ -33,11 +34,18 @@ def home(devices: Dict[str, Device]) -> None:
     changer.api.WaitIdle()
     nester.api.WaitIdle()
     dispenser.api.WaitIdle()
-    
+
+    # Line up all four xBots on their default conveyor-side docking positions.
     num_bot = 4
-    planar_motor.api.send_auto_move_command(num_bot=num_bot, xbot_ids= [1,2,3,4], y_pos=[0.120]*num_bot, x_pos=[0.120 + i*0.240 for i in range(num_bot)])
-    planar_motor.api.wait_multiple_move_done([1,2,3,4])
-    
+    xbot_ids = [1, 2, 3, 4]
+    planar_motor.api.send_auto_move_command(
+        num_bot=num_bot,
+        xbot_ids=xbot_ids,
+        y_pos=[0.120] * num_bot,
+        x_pos=[0.120 + i * 0.240 for i in range(num_bot)],
+    )
+    planar_motor.api.wait_multiple_move_done(xbot_ids)
+
     return
 
 if __name__ == '__main__':
