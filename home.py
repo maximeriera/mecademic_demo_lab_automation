@@ -1,72 +1,51 @@
-import sys
-import os
+"""HOME task — bring the cell to its start layout.
 
-# Ensure mecademic_demo_app is in the Python path for standalone execution
-app_path = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', 'mecademic_demo_app'))
-if app_path not in sys.path:
-    sys.path.insert(0, app_path)
+Runs from the HOME button, before the first PROD cycle and after a graceful
+STOP. INITIALIZE already activated and homed the robots, so this only moves
+them to the cell's start pose and lines the xBots up (xBot n on lane n).
+An exception here faults the cell.
+"""
 
+from __future__ import annotations
+
+from typing import TYPE_CHECKING, Dict
+
+from core import AppContext
 from devices import Device
-from devices.MecaRobot import MecaRobot
-from devices.PlanarMotor import PlanarMotor
 
-from devices.api import PlanarMotorApi as pmp
+if TYPE_CHECKING:   # type hints only: importing PlanarMotor loads pmclib, see cell.py
+    from devices import MecaRobot, PlanarMotor
 
-from typing import Dict
+from cell import (CHANGER, DISPENSER, NESTER, PLANAR, announce, line_up_xbots, robot_timeout_s,
+                  wait_idle, wait_xbots, xbot_timeout_s)
+
+# Start poses, joint angles in degrees.
+DISPENSER_START_JOINTS = (0, 0, 0, 0, 0, 0)
+NESTER_START_JOINTS = (90, -20, 65, 0, -45, 0)
+CHANGER_START_JOINTS = (0, 0, 0, 0, 0, 0)
 
 
-def home(devices: Dict[str, Device]) -> None:
-    """Logic for HOME task."""
-    dispenser: MecaRobot = devices["meca_500_1"]
-    nester: MecaRobot = devices["meca_500_2"]
-    changer: MecaRobot = devices["meca_500_3"]
-    planar_motor: PlanarMotor = devices["planar_motor_1"]
+def home(devices: Dict[str, Device], context: AppContext):
+    """Open the nester and changer grippers, move the robots to their start pose, line up the xBots."""
+    dispenser: MecaRobot = devices[DISPENSER]
+    nester: MecaRobot = devices[NESTER]
+    changer: MecaRobot = devices[CHANGER]
+    planar: PlanarMotor = devices[PLANAR]
 
-    # Move each robot to a known-safe start pose for the demo.
-    dispenser.api.MoveJoints(0, 0, 0, 0, 0, 0)
+    with context.step("Move robots to start pose"):
+        dispenser.api.MoveJoints(*DISPENSER_START_JOINTS)
+        announce(context, dispenser, "Move to start pose")
 
-    nester.api.GripperOpen()
-    nester.api.MoveJoints(90, -20, 65, 0, -45, 0)
+        nester.api.GripperOpen()
+        nester.api.MoveJoints(*NESTER_START_JOINTS)
+        announce(context, nester, "Open gripper", "Move to start pose")
 
-    changer.api.GripperOpen()
-    changer.api.MoveJoints(0, 0, 0, 0, 0, 0)
+        changer.api.GripperOpen()
+        changer.api.MoveJoints(*CHANGER_START_JOINTS)
+        announce(context, changer, "Open gripper", "Move to start pose")
 
-    changer.api.WaitIdle()
-    nester.api.WaitIdle()
-    dispenser.api.WaitIdle()
+        wait_idle(context, [changer, nester, dispenser], robot_timeout_s(context))
 
-    # Line up all four xBots on their default conveyor-side docking positions.
-    num_bot = 4
-    xbot_ids = [1, 2, 3, 4]
-    planar_motor.api.send_auto_move_command(
-        num_bot=num_bot,
-        xbot_ids=xbot_ids,
-        y_pos=[0.120] * num_bot,
-        x_pos=[0.120 + i * 0.240 for i in range(num_bot)],
-    )
-    planar_motor.api.wait_multiple_move_done(xbot_ids)
-
-    return
-
-if __name__ == '__main__':
-    import logging
-    from core.ApplicationController import ApplicationController
-
-    logging.basicConfig(level=logging.INFO)
-    print("Running standalone test for home...")
-
-    script_dir = os.path.dirname(os.path.abspath(__file__))
-    config_path = os.path.join(script_dir, "config.yaml")
-
-    # Load actual device configurations
-    app_ctrl = ApplicationController(config_path=config_path)
-
-    try:
-        # Optional: uncomment to actually communicate with hardware
-        app_ctrl.initialize()
-
-        home(app_ctrl.devices)
-    finally:
-        app_ctrl.shutdown()
-
-    print("Test completed successfully.")
+    with context.step("Line up xBots"):
+        line_up_xbots(context, planar)
+        wait_xbots(planar, xbot_timeout_s(context))

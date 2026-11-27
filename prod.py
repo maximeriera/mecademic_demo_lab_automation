@@ -1,242 +1,149 @@
-import sys
-import os
-from typing import Dict
-from random import randint
+"""PROD task — one production cycle of the lab automation demo.
 
-# Ensure mecademic_demo_app is in the Python path for standalone execution
-app_path = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', 'mecademic_demo_app'))
-if app_path not in sys.path:
-    sys.path.insert(0, app_path)
+The app calls ``prod_cycle(devices, context)`` in a loop while PROD runs: home()
+first, then cycles until STOP, then home() again. ABORT interrupts the cycle
+where it is (a robot or xBot wait raises) and skips the exit home.
 
+Who does what
+-------------
+- dispenser: dispenses into random wells of a 96-well plate (``nest_one_random``),
+  then into the vials twice per cycle (``vials``).
+- nester: moves parts between the curing, inspection, buffer and conveyor
+  positions (``pick_*`` / ``drop_*`` programs).
+- changer: runs the centrifuge change, ``change_A`` and ``change_B`` on
+  alternate cycles. It is not waited for within the cycle: its next program
+  queues behind the current one.
+- planar: spins and swaps the four xBots between the robot phases.
+
+Robot programs are queued with ``StartProgram`` and run while the xBots move;
+the cycle waits for a robot only where the next phase needs it idle. The
+phases (``sequences: prod_cycle`` in config.yaml) are:
+
+  1. Start robot programs     speeds, wells, changer program, nester transfers
+  2. Dispense into wells      spin xBots 2 and 3, wait for the dispenser
+  3. Dispense vials (pass 1)  swap 4/3, vials, swap 2/3, nester conveyor transfer, spin 3
+  4. Dispense vials (pass 2)  swap 3/4, vials, spin 3, nester inspection to buffer
+  5. Exchange xBot lanes      swap lanes 1/3 and 2/4 at the same time
+"""
+
+from __future__ import annotations
+
+import random
+from typing import TYPE_CHECKING, Dict
+
+from core import AppContext
 from devices import Device
 
-from core.ProductionContext import ProductionContext
+if TYPE_CHECKING:   # type hints only: importing PlanarMotor loads pmclib, see cell.py
+    from devices import MecaRobot, PlanarMotor
 
-from devices.MecaRobot import MecaRobot
-from devices.PlanarMotor import PlanarMotor
+from cell import (CHANGER, DISPENSER, NESTER, PLANAR, announce, robot_timeout_s, spin_lanes,
+                  start_programs, swap_lanes, wait_idle, wait_xbots, xbot_timeout_s)
 
-from devices.api import PlanarMotorApi as pmp
+# --- Robot programs (saved on the controllers, see README.md) -------------------
 
-NEST_REPEAT = 25
-X_ORI = 0
-NEST_X_NUM = 8
-NEST_X_OFFSET = 9
-Y_ORI = 59
-NEST_Y_NUM = 12
-NEST_Y_OFFSET = 9
-XBOT_IDS = [1, 2, 3, 4]
-XBOT_BASE_X = 0.120
-XBOT_PITCH_X = 0.240
-XBOT_BASE_Y = 0.120
-SWAP_Y_OFFSET = 0.060
+WELL_PROGRAM = "nest_one_random"     # dispenser: one well at robot variables x_pose / y_pose
+VIALS_PROGRAM = "vials"              # dispenser: the six vials
+CHANGE_PROGRAMS = {"A": "change_A", "B": "change_B"}   # changer, alternating every cycle
+NESTER_CURING_TRANSFER = ("pick_curring", "drop_inspect", "pick_buffer",
+                          "drop_curring", "pick_inspect", "drop_buffer")
+NESTER_CONVEYOR_TRANSFER = ("pick_conv", "drop_inspect", "pick_buffer", "drop_conv")
+NESTER_INSPECTION_TO_BUFFER = ("pick_inspect", "drop_buffer")
 
+# --- Well plate (dispenser robot variables, mm) ---------------------------------
 
-def _xbot_grid_x(pose_id: int) -> float:
-    """Map a 1-based pose index to the planar motor X coordinate."""
-    return XBOT_BASE_X + (pose_id - 1) * XBOT_PITCH_X
+WELL_COLUMNS, WELL_ROWS = 8, 12      # 96-well plate
+WELL_PITCH_MM = 9.0
+WELL_X0_MM, WELL_Y0_MM = 0.0, 59.0   # x_pose grows by column, y_pose shrinks by row
 
+# --- Motion parameters set at the start of every cycle --------------------------
+# The dispenser and changer programs set their own joint velocity (100 %), so
+# these two only apply until their first program starts.
 
-def swap_nearest_2_positions(planar_motor: PlanarMotor, pose_id_list: list[int]) -> None:
-    """Swap two neighboring xBots using an up/down offset to avoid collisions."""
-    if len(pose_id_list) != 2:
-        raise ValueError("pose_id_list must contain exactly two pose IDs")
+DISPENSER_JOINT_VEL_PCT = 75
+CHANGER_JOINT_VEL_PCT = 100
+NESTER_JOINT_VEL_PCT = 115
+NESTER_CART_LIN_VEL_MM_S = 250
 
-    xlist = [_xbot_grid_x(i) for i in pose_id_list]
-    ylist = [XBOT_BASE_Y for _ in pose_id_list]
-
-    pos1_bot = planar_motor.api.get_xbot_at_pos(xlist[0], ylist[0])
-    pos2_bot = planar_motor.api.get_xbot_at_pos(xlist[1], ylist[1])
-
-    planar_motor.api.send_multi_linear_commands(
-        [
-            pmp.PlanarMotorMove(pos1_bot, xlist[0], ylist[0] + SWAP_Y_OFFSET),
-            pmp.PlanarMotorMove(pos2_bot, xlist[1], ylist[1] - SWAP_Y_OFFSET),
-        ]
-    )
-
-    planar_motor.api.send_multi_linear_commands(
-        [
-            pmp.PlanarMotorMove(pos1_bot, xlist[1], ylist[0] + SWAP_Y_OFFSET),
-            pmp.PlanarMotorMove(pos2_bot, xlist[0], ylist[1] - SWAP_Y_OFFSET),
-        ]
-    )
-    planar_motor.api.send_multi_linear_commands(
-        [pmp.PlanarMotorMove(pos1_bot, xlist[1], ylist[1]), pmp.PlanarMotorMove(pos2_bot, xlist[0], ylist[0])]
-    )
+ZERO_JOINTS = (0, 0, 0, 0, 0, 0)
 
 
-def swap_4_parallel(planar_motor: PlanarMotor) -> None:
-    """Swap lanes 1<->3 and 2<->4 in one synchronized multi-step move."""
-
-    xlist = [_xbot_grid_x(i) for i in XBOT_IDS]
-    ylist = [XBOT_BASE_Y for _ in XBOT_IDS]
-
-    pos1_bot = planar_motor.api.get_xbot_at_pos(xlist[0], ylist[0])
-    pos2_bot = planar_motor.api.get_xbot_at_pos(xlist[1], ylist[1])
-    pos3_bot = planar_motor.api.get_xbot_at_pos(xlist[2], ylist[2])
-    pos4_bot = planar_motor.api.get_xbot_at_pos(xlist[3], ylist[3])
-
-    planar_motor.api.send_multi_linear_commands(
-        [
-            pmp.PlanarMotorMove(pos1_bot, xlist[0], ylist[0] + SWAP_Y_OFFSET),
-            pmp.PlanarMotorMove(pos2_bot, xlist[1], ylist[1] + SWAP_Y_OFFSET),
-            pmp.PlanarMotorMove(pos3_bot, xlist[2], ylist[2] - SWAP_Y_OFFSET),
-            pmp.PlanarMotorMove(pos4_bot, xlist[3], ylist[3] - SWAP_Y_OFFSET),
-        ]
-    )
-
-    planar_motor.api.send_multi_linear_commands(
-        [
-            pmp.PlanarMotorMove(pos1_bot, xlist[2], ylist[0] + SWAP_Y_OFFSET),
-            pmp.PlanarMotorMove(pos2_bot, xlist[3], ylist[1] + SWAP_Y_OFFSET),
-            pmp.PlanarMotorMove(pos3_bot, xlist[0], ylist[2] - SWAP_Y_OFFSET),
-            pmp.PlanarMotorMove(pos4_bot, xlist[1], ylist[3] - SWAP_Y_OFFSET),
-        ]
-    )
-    planar_motor.api.send_multi_linear_commands(
-        [
-            pmp.PlanarMotorMove(pos1_bot, xlist[2], ylist[2]),
-            pmp.PlanarMotorMove(pos2_bot, xlist[3], ylist[3]),
-            pmp.PlanarMotorMove(pos3_bot, xlist[0], ylist[0]),
-            pmp.PlanarMotorMove(pos4_bot, xlist[1], ylist[1]),
-        ]
-    )
-
-
-def spin_position(planar_motor: PlanarMotor, pose_id_list: list[int], time: float = 1) -> None:
-    """Rotate one or more xBots identified by pose indexes."""
-    xlist = [_xbot_grid_x(i) for i in pose_id_list]
-    ylist = [XBOT_BASE_Y for _ in pose_id_list]
-    planar_motor.logger.info(f"spinnin bots at pose {pose_id_list} [{xlist}, {ylist}]")
-    bot_list = [planar_motor.api.get_xbot_at_pos(xlist[i], ylist[i]) for i in range(len(xlist))]
-    planar_motor.logger.info(f"spinnin bots {bot_list} for bot at pos {planar_motor.api.get_xbots_pos()}")
-    for bot_id in bot_list:
-        planar_motor.api.send_rotation(bot_id, time, target_angle=0)
-
-def prod_cycle(devices: Dict[str, Device], context: ProductionContext = None) -> None:
-    """Logic for PROD task."""
-    if context is None:
-        raise ValueError("context must be provided for prod_cycle")
-
-    dispenser: MecaRobot = devices["meca_500_1"]
-    nester: MecaRobot = devices["meca_500_2"]
-    changer: MecaRobot = devices["meca_500_3"]
-    planar_motor: PlanarMotor = devices["planar_motor_1"]
-
-
-    dispenser.api.SetJointVel(75)
-
-    changer.api.SetJointVel(100)
-
-    nester.api.SetJointVel(115)
-    nester.api.SetCartLinVel(250)
-
-    # Feed randomized nest targets to the dispenser for demo variability.
-    for _ in range(NEST_REPEAT):
-        x_pose = X_ORI + randint(0, NEST_X_NUM - 1) * NEST_X_OFFSET
-        y_pose = Y_ORI - (randint(0, NEST_Y_NUM - 1) * NEST_Y_OFFSET)
+def queue_random_wells(context: AppContext, dispenser: MecaRobot, count: int) -> None:
+    """Queue *count* runs of the well program, each on a random well of the plate."""
+    for _ in range(count):
+        x_pose = WELL_X0_MM + random.randrange(WELL_COLUMNS) * WELL_PITCH_MM
+        y_pose = WELL_Y0_MM - random.randrange(WELL_ROWS) * WELL_PITCH_MM
         dispenser.api.SetVariable("x_pose", x_pose)
         dispenser.api.SetVariable("y_pose", y_pose)
-        dispenser.api.StartProgram('nest_one_random')
+        dispenser.api.StartProgram(WELL_PROGRAM)
+    announce(context, dispenser, *[WELL_PROGRAM] * count)
 
-    dispenser.api.MoveJoints(0, 0, 0, 0, 0, 0)
 
-    change_id = context.get_variable(name="change_id")
+def prod_cycle(devices: Dict[str, Device], context: AppContext):
+    """One cycle: wells, two vial passes, xBot swaps and spins, nester transfers, one centrifuge change."""
+    dispenser: MecaRobot = devices[DISPENSER]
+    nester: MecaRobot = devices[NESTER]
+    changer: MecaRobot = devices[CHANGER]
+    planar: PlanarMotor = devices[PLANAR]
 
-    if change_id == 1:
-        changer.api.StartProgram('change_A')
-    else:
-        changer.api.StartProgram('change_B')
+    robot_timeout = robot_timeout_s(context)
+    xbot_timeout = xbot_timeout_s(context)
+    wells = int(context.get_param("wells_per_cycle", 25))
+    first_spin_s = float(context.get_param("first_spin_s", 12.0))
+    vial_spin_s = float(context.get_param("vial_spin_s", 3.0))
 
-    change_id = 1 + (change_id%2)
-    context.set_variable(name="change_id", value=change_id, force=True)
+    with context.step("Start robot programs"):
+        dispenser.api.SetJointVel(DISPENSER_JOINT_VEL_PCT)
+        changer.api.SetJointVel(CHANGER_JOINT_VEL_PCT)
+        nester.api.SetJointVel(NESTER_JOINT_VEL_PCT)
+        nester.api.SetCartLinVel(NESTER_CART_LIN_VEL_MM_S)
 
-    # The nester executes this fixed sequence while robots/xBots exchange parts.
-    nester.api.StartProgram('pick_curring')
-    nester.api.StartProgram('drop_inspect')
-    nester.api.StartProgram('pick_buffer')
-    nester.api.StartProgram('drop_curring')
-    nester.api.StartProgram('pick_inspect')
-    nester.api.StartProgram('drop_buffer')
-    
-    spin_position(planar_motor, [3], time=12)
-    spin_position(planar_motor, [2], time=12)
-    planar_motor.api.wait_multiple_move_done(XBOT_IDS)
+        queue_random_wells(context, dispenser, wells)
+        dispenser.api.MoveJoints(*ZERO_JOINTS)
+        announce(context, dispenser, "Move to zero joints")
 
-    dispenser.api.WaitIdle()
+        change_set = context.get_variable("change_set", "A")
+        start_programs(context, changer, CHANGE_PROGRAMS.get(change_set, CHANGE_PROGRAMS["A"]))
+        context.set_variable("change_set", "B" if change_set == "A" else "A")
 
-    swap_nearest_2_positions(planar_motor, [4, 3])
-    planar_motor.api.wait_multiple_move_done(XBOT_IDS)
+        start_programs(context, nester, *NESTER_CURING_TRANSFER)
 
-    dispenser.api.StartProgram('vials')
+    with context.step("Dispense into wells"):
+        with context.step("Spin xBots 2 and 3"):
+            spin_lanes(context, planar, (3, 2), first_spin_s)
+            wait_xbots(planar, first_spin_s + xbot_timeout)
+        with context.step("Wait for dispenser"):
+            wait_idle(context, [dispenser], robot_timeout)
 
-    swap_nearest_2_positions(planar_motor, [2, 3])
-    planar_motor.api.wait_multiple_move_done(XBOT_IDS)
-    
-    nester.api.StartProgram('pick_conv')
-    nester.api.StartProgram('drop_inspect')
-    nester.api.StartProgram('pick_buffer')
-    nester.api.StartProgram('drop_conv')
+    with context.step("Dispense vials (pass 1)"):
+        with context.step("Swap xBots 3 and 4"):
+            swap_lanes(context, planar, [(4, 3)])
+            wait_xbots(planar, xbot_timeout)
+        start_programs(context, dispenser, VIALS_PROGRAM)
+        with context.step("Swap xBots 2 and 3"):
+            swap_lanes(context, planar, [(2, 3)])
+            wait_xbots(planar, xbot_timeout)
+        start_programs(context, nester, *NESTER_CONVEYOR_TRANSFER)
+        with context.step("Spin xBot 3"):
+            spin_lanes(context, planar, (3,), vial_spin_s)
+            wait_xbots(planar, vial_spin_s + xbot_timeout)
+        with context.step("Wait for dispenser"):
+            wait_idle(context, [dispenser], robot_timeout)
 
-    
-    spin_position(planar_motor, [3], time=3)
-    planar_motor.api.wait_multiple_move_done(XBOT_IDS)
-    
+    with context.step("Dispense vials (pass 2)"):
+        with context.step("Swap xBots 3 and 4"):
+            swap_lanes(context, planar, [(3, 4)])
+            wait_xbots(planar, xbot_timeout)
+        start_programs(context, dispenser, VIALS_PROGRAM)
+        with context.step("Spin xBot 3"):
+            spin_lanes(context, planar, (3,), vial_spin_s)
+            wait_xbots(planar, vial_spin_s + xbot_timeout)
+        with context.step("Wait for nester"):
+            wait_idle(context, [nester], robot_timeout)
+        start_programs(context, nester, *NESTER_INSPECTION_TO_BUFFER)
+        with context.step("Wait for dispenser"):
+            wait_idle(context, [dispenser], robot_timeout)
 
-    dispenser.api.WaitIdle()
-
-    
-    swap_nearest_2_positions(planar_motor, [3, 4])
-    planar_motor.api.wait_multiple_move_done(XBOT_IDS)
-    
-
-    dispenser.api.StartProgram('vials')
-    
-    
-    spin_position(planar_motor, [3], time=3)
-    planar_motor.api.wait_multiple_move_done(XBOT_IDS)
-    
-
-    nester.api.WaitIdle()
-
-    nester.api.StartProgram('pick_inspect')
-    nester.api.StartProgram('drop_buffer')
-
-    dispenser.api.WaitIdle()
-
-    
-    swap_4_parallel(planar_motor)
-    planar_motor.api.wait_multiple_move_done(XBOT_IDS)
-    
-    return
-
-if __name__ == '__main__':
-    from core.ApplicationController import ApplicationController
-
-    print("Running standalone test for prod_cycle...")
-    
-    script_dir = os.path.dirname(os.path.abspath(__file__))
-    config_path = os.path.join(script_dir, "config.yaml")
-    context_path = os.path.join(script_dir, "production_context.yaml")
-
-    # 1. Initialize ApplicationController to parse real configs and create device objects
-    app_ctrl = ApplicationController(
-        config_path=config_path,
-        production_context_path=context_path
-    )
-
-    try:
-        # Optional: uncomment to actually communicate with hardware
-        app_ctrl.initialize()
-
-        # Execute the cycle using the loaded devices and production context
-        prod_cycle(app_ctrl.devices, context=app_ctrl.production_context)
-    
-    except Exception as e:
-        print(f"Exception: {e}")
-    finally:
-        # Ensure to cleanly shut down any background thread created by the controller
-        app_ctrl.shutdown()
-
-    print("prod_cycle executed successfully.")
-
+    with context.step("Exchange xBot lanes"):
+        swap_lanes(context, planar, [(1, 3), (2, 4)])
+        wait_xbots(planar, xbot_timeout)

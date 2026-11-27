@@ -1,0 +1,57 @@
+# context.yaml — params and variables of the lab automation demo
+#
+# Read by task code through `context`, shown and edited in the Variables tab
+# while no task runs. This file is only read, never rewritten, so comments
+# are safe. Entries with `persist: true` are saved to context.state.json next
+# to it (git-ignored); delete that file to start again from the defaults.
+#
+# Entry format (params and variables alike):
+#   <name>:
+#     type: int | float | bool | str
+#     default: <typed value>        # starting value, and what a reset restores
+#     editable_when_idle: true      # false = read-only in the UI (code can still write it)
+#     reset_on: [event, ...]        # initialize, prod_start, prod_stop, abort, fault, or none
+#     persist: false                # true = keep the value across restarts
+#     description: <free text>      # shown in the Variables tab
+
+settings:
+  default_reset_events: none
+
+params:
+  wells_per_cycle:
+    type: int
+    default: 25
+    editable_when_idle: true
+    description: Random wells the dispenser fills at the start of every cycle.
+
+  first_spin_s:
+    type: float
+    default: 12
+    editable_when_idle: true
+    description: Spin time of the xBots on lanes 2 and 3 while the dispenser fills the wells, seconds.
+
+  vial_spin_s:
+    type: float
+    default: 3
+    editable_when_idle: true
+    description: Spin time of the xBot on lane 3 in each vial pass, seconds.
+
+  robot_timeout_s:
+    type: float
+    default: 180
+    editable_when_idle: true
+    description: Longest wait for a robot to finish its queued programs before the cycle faults, seconds.
+
+  xbot_timeout_s:
+    type: float
+    default: 20
+    editable_when_idle: true
+    description: Longest an xBot move may take (beyond its spin time) before the cycle faults, seconds.
+
+variables:
+  change_set:
+    type: str
+    default: "A"
+    editable_when_idle: false
+    reset_on: initialize
+    description: Changer program of the next cycle (A runs change_A, B runs change_B). Alternates every cycle.

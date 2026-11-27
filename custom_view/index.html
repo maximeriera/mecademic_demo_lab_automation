@@ -1,0 +1,418 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Process | Lab automation cell</title>
+    <!-- Brand font, colour tokens and the top bar from the standard app. Nothing
+         loads from a CDN: show-floor networks are not reliable. -->
+    <link rel="stylesheet" href="/static/css/app.css">
+    <style>
+        [hidden] { display: none !important; }
+        :root {
+            --glow: 0 0 24px rgba(93, 239, 191, 0.25);
+            --glass: linear-gradient(180deg, rgba(37, 55, 40, 0.55), rgba(18, 38, 22, 0.75));
+            --hairline: rgba(157, 245, 215, 0.12);
+        }
+        body {
+            justify-content: flex-start;
+            padding: 0 16px 16px;
+        }
+        .screen {
+            width: min(100%, 1760px);
+            display: flex;
+            flex-direction: column;
+            gap: 14px;
+            padding-top: 10px;
+        }
+        .screen .view-topbar { width: 100%; margin-bottom: 0; padding-bottom: 4px; }
+        .num { font-variant-numeric: tabular-nums; }
+        .eyebrow {
+            font-size: 0.7em;
+            font-weight: 700;
+            letter-spacing: 0.14em;
+            text-transform: uppercase;
+            color: var(--color-muted);
+        }
+
+        .layout {
+            display: grid;
+            grid-template-columns: minmax(0, 1fr) clamp(290px, 22vw, 360px);
+            grid-template-areas: "timeline timeline" "stage side";
+            gap: 14px;
+            align-items: start;
+        }
+
+        /* --- Stage: robots above the planar deck ------------------------------- */
+        .stage {
+            grid-area: stage;
+            position: relative;
+            border-radius: 14px;
+            border: 1px solid var(--hairline);
+            background:
+                radial-gradient(ellipse at 50% 0%, rgba(93, 239, 191, 0.10), transparent 60%),
+                radial-gradient(ellipse at 50% 100%, rgba(0, 155, 114, 0.12), transparent 55%),
+                linear-gradient(rgba(157, 245, 215, 0.035) 1px, transparent 1px) 0 0 / 32px 32px,
+                linear-gradient(90deg, rgba(157, 245, 215, 0.035) 1px, transparent 1px) 0 0 / 32px 32px,
+                #0b170d;
+            box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04), 0 24px 60px rgba(0, 0, 0, 0.35);
+            padding: 18px 20px 14px;
+            overflow: hidden;
+        }
+        .stage-head {
+            display: flex;
+            justify-content: space-between;
+            align-items: flex-start;
+            gap: 12px;
+            margin-bottom: 4px;
+        }
+        .stage-head h1 {
+            margin: 0;
+            font-size: 1.5em;
+            font-weight: 800;
+            letter-spacing: -0.01em;
+            color: var(--color-text);
+        }
+        .stage-head h1 span { color: var(--color-accent); }
+        .stage-head p { margin: 2px 0 0; color: var(--color-muted); font-size: 0.85em; }
+        .live-pill {
+            display: inline-flex;
+            align-items: center;
+            gap: 8px;
+            padding: 5px 12px;
+            border-radius: 999px;
+            border: 1px solid rgba(93, 239, 191, 0.35);
+            color: var(--color-accent);
+            font-size: 0.72em;
+            font-weight: 800;
+            letter-spacing: 0.14em;
+            white-space: nowrap;
+        }
+        .live-pill i {
+            width: 8px;
+            height: 8px;
+            border-radius: 50%;
+            background: var(--color-accent);
+            box-shadow: 0 0 10px var(--color-accent);
+            animation: pulse 1.6s ease-in-out infinite;
+        }
+        .live-pill.stale { color: var(--color-yellow); border-color: rgba(255, 212, 71, 0.4); }
+        .live-pill.stale i { background: var(--color-yellow); box-shadow: none; animation: none; }
+        @keyframes pulse { 50% { opacity: 0.35; } }
+
+        .stations {
+            display: grid;
+            grid-template-columns: repeat(3, minmax(0, 1fr));
+            gap: 10px;
+            margin-top: 12px;
+        }
+        .station {
+            position: relative;
+            min-width: 0;
+            padding: 12px 14px 12px 18px;
+            border-radius: 12px;
+            background: rgba(5, 12, 7, 0.45);
+            border: 1px solid rgba(157, 245, 215, 0.08);
+            transition: border-color 0.3s ease, box-shadow 0.3s ease;
+        }
+        .station::before {
+            content: "";
+            position: absolute;
+            left: 0;
+            top: 12px;
+            bottom: 12px;
+            width: 3px;
+            border-radius: 3px;
+            background: var(--color-border);
+            transition: background-color 0.3s ease, box-shadow 0.3s ease;
+        }
+        .station.busy::before { background: var(--color-accent-2); }
+        .station.moving { border-color: rgba(93, 239, 191, 0.35); box-shadow: 0 0 24px rgba(93, 239, 191, 0.12); }
+        .station.moving::before { background: var(--color-accent); box-shadow: 0 0 10px var(--color-accent); }
+        .station.alert { border-color: rgba(255, 90, 107, 0.4); }
+        .station.alert::before { background: var(--color-red); }
+        .station-head { display: flex; justify-content: space-between; align-items: center; gap: 10px; }
+        .station-name { font-size: 1.05em; font-weight: 800; }
+        .station-role { color: var(--color-muted); font-size: 0.78em; margin-top: 2px; }
+        .station-last {
+            margin-top: 10px;
+            font-size: 0.82em;
+            color: var(--color-accent-soft);
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            min-height: 1.3em;
+        }
+        .station-last span { color: var(--color-muted); }
+        .station-meta { margin-top: 3px; font-size: 0.75em; color: var(--color-muted); min-height: 1.2em; }
+        .pill {
+            font-size: 0.66em;
+            font-weight: 800;
+            letter-spacing: 0.1em;
+            padding: 3px 9px;
+            border-radius: 999px;
+            border: 1px solid var(--color-border);
+            color: var(--color-muted);
+            white-space: nowrap;
+        }
+        .pill.moving { color: #062114; background: var(--color-accent); border-color: var(--color-accent); box-shadow: var(--glow); }
+        .pill.busy { color: var(--color-accent); border-color: rgba(93, 239, 191, 0.5); }
+        .pill.paused, .pill.released { color: var(--color-yellow); border-color: rgba(255, 212, 71, 0.6); }
+        .pill.error, .pill.offline { color: var(--color-red); border-color: rgba(255, 90, 107, 0.7); }
+
+        /* Planar deck */
+        .deck-wrap { margin-top: 16px; }
+        #deck { display: block; width: 100%; height: auto; max-height: 44vh; margin: 0 auto; }
+        .tile { fill: url(#g-tile); stroke: rgba(157, 245, 215, 0.14); stroke-width: 2; }
+        .tile-grid { fill: url(#p-coils); pointer-events: none; }
+        .corridor { stroke: rgba(93, 239, 191, 0.10); stroke-width: 2; stroke-dasharray: 3 10; }
+        .lane-mark { stroke: rgba(93, 239, 191, 0.45); stroke-width: 3; }
+        .lane-num { fill: var(--color-muted); font-size: 19px; font-weight: 700; text-anchor: middle; letter-spacing: 0.2em; }
+        .puck-body { fill: url(#g-puck); stroke: var(--color-accent-2); stroke-width: 3; }
+        .puck-carrier { fill: rgba(5, 12, 7, 0.55); stroke: rgba(157, 245, 215, 0.2); stroke-width: 2; }
+        .puck-notch { fill: var(--color-accent); }
+        .puck-id { fill: var(--color-text); font-size: 38px; font-weight: 800; text-anchor: middle; dominant-baseline: central; }
+        .puck.moving .puck-body { stroke: var(--color-accent); }
+        .puck.moving .puck-shape { filter: url(#fx-glow); }
+        .puck.fault .puck-body { stroke: var(--color-red); }
+        .puck.fault .puck-shape { filter: url(#fx-glow-red); }
+        .spin-ring {
+            fill: none;
+            stroke: var(--color-yellow);
+            stroke-width: 4;
+            stroke-dasharray: 18 14;
+            opacity: 0;
+            transform-box: fill-box;
+            transform-origin: center;
+            animation: spin 1.2s linear infinite;
+        }
+        .puck.spinning .spin-ring { opacity: 0.9; }
+        .spin-chip { fill: var(--color-yellow); font-size: 24px; font-weight: 800; text-anchor: middle; }
+        .trail { stroke: var(--color-accent); stroke-linecap: round; }
+        @keyframes spin { to { transform: rotate(360deg); } }
+
+        .overlay {
+            position: absolute;
+            inset: 0;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            background: rgba(8, 16, 10, 0.72);
+            backdrop-filter: blur(2px);
+            color: var(--color-accent-soft);
+            font-weight: 700;
+            letter-spacing: 0.04em;
+            text-align: center;
+            padding: 20px;
+        }
+
+        /* --- Side: cycle ring, metrics, activity ------------------------------ */
+        .side { grid-area: side; display: grid; gap: 14px; }
+        .panel {
+            border-radius: 14px;
+            border: 1px solid var(--hairline);
+            background: var(--glass);
+            padding: 16px 18px;
+            box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04);
+        }
+        .ring-wrap { position: relative; width: min(100%, 240px); margin: 4px auto 10px; }
+        .ring-wrap svg { display: block; width: 100%; height: auto; }
+        .ring-track { fill: none; stroke: rgba(157, 245, 215, 0.08); stroke-width: 14; }
+        .ring-fill {
+            fill: none;
+            stroke: url(#g-ring);
+            stroke-width: 14;
+            stroke-linecap: round;
+            filter: url(#fx-glow);
+            transition: stroke 0.3s ease;
+        }
+        .ring-fill.over { stroke: var(--color-yellow); }
+        .ring-center {
+            position: absolute;
+            inset: 0;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            gap: 2px;
+        }
+        .ring-number { font-size: 3.1em; font-weight: 800; line-height: 1; letter-spacing: -0.02em; }
+        .ring-sub { font-size: 0.85em; color: var(--color-accent-soft); }
+        .ring-sub.over { color: var(--color-yellow); }
+        .kpis { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+        .kpi {
+            border-radius: 10px;
+            background: rgba(5, 12, 7, 0.35);
+            border: 1px solid rgba(157, 245, 215, 0.07);
+            padding: 9px 12px;
+        }
+        .kpi .value { font-size: 1.45em; font-weight: 800; line-height: 1.25; }
+        .kpi .value small { font-size: 0.55em; color: var(--color-muted); font-weight: 700; margin-left: 3px; }
+
+        .feed { list-style: none; margin: 10px 0 0; padding: 0; font-size: 0.82em; }
+        .feed li {
+            display: grid;
+            grid-template-columns: 62px minmax(0, 1fr);
+            gap: 2px 10px;
+            padding: 7px 0;
+            border-top: 1px solid rgba(157, 245, 215, 0.06);
+        }
+        .feed li.fresh { animation: feed-in 0.4s ease; }
+        .feed li:first-child { border-top: none; }
+        .feed .t { color: var(--color-muted); grid-row: span 2; padding-top: 1px; }
+        .feed .who { font-weight: 800; color: var(--color-accent-soft); font-size: 0.85em; letter-spacing: 0.04em; }
+        .feed .what { color: var(--color-text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        .feed li.warn .what { color: var(--color-yellow); }
+        .feed li.error .what { color: var(--color-red); }
+        .feed .empty { color: var(--color-muted); display: block; }
+        @keyframes feed-in { from { opacity: 0; transform: translateY(-4px); } }
+
+        /* --- Phase timeline ---------------------------------------------------- */
+        .timeline { grid-area: timeline; }
+        .timeline-head { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; margin-bottom: 12px; }
+        .timeline-now { font-size: 0.9em; color: var(--color-muted); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        .timeline-now strong { color: var(--color-text); font-weight: 700; }
+        .segments { display: flex; gap: 6px; }
+        .segment { min-width: 0; }
+        .seg-bar {
+            position: relative;
+            height: 12px;
+            border-radius: 6px;
+            background: rgba(157, 245, 215, 0.07);
+            overflow: hidden;
+        }
+        .seg-fill {
+            position: absolute;
+            inset: 0 auto 0 0;
+            width: 0;
+            border-radius: 6px;
+            background: var(--color-accent-2);
+        }
+        .segment.active .seg-fill {
+            background: linear-gradient(90deg, var(--color-accent-2), var(--color-accent));
+            box-shadow: 0 0 14px rgba(93, 239, 191, 0.6);
+        }
+        .segment.active .seg-bar::after {
+            content: "";
+            position: absolute;
+            inset: 0;
+            background: linear-gradient(100deg, transparent 30%, rgba(255, 255, 255, 0.18) 50%, transparent 70%);
+            background-size: 200% 100%;
+            animation: sheen 1.8s linear infinite;
+        }
+        @keyframes sheen { from { background-position: 150% 0; } to { background-position: -50% 0; } }
+        .seg-label { margin-top: 8px; font-size: 0.8em; line-height: 1.25; color: var(--color-muted); overflow: hidden; }
+        .seg-label b { display: block; font-size: 0.85em; letter-spacing: 0.1em; }
+        .seg-label span { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+        .segment.done .seg-label { color: var(--color-accent-soft); }
+        .segment.active .seg-label { color: var(--color-text); }
+        .segment.active .seg-label b { color: var(--color-accent); }
+        .segment.failed .seg-fill { background: var(--color-red); }
+
+        @media (max-width: 1100px) {
+            .layout { grid-template-columns: minmax(0, 1fr); grid-template-areas: "timeline" "stage" "side"; }
+            .side { grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); }
+        }
+        @media (max-width: 640px) {
+            body { padding: 0 10px 12px; }
+            .stage { padding: 14px 12px 10px; }
+            .stations { grid-template-columns: minmax(0, 1fr); gap: 8px; }
+            .segments { gap: 4px; }
+            .seg-label span { display: none; }
+        }
+    </style>
+</head>
+<body>
+<!-- Shared SVG definitions: gradients, filters and the deck's coil pattern. -->
+<svg width="0" height="0" style="position: absolute" aria-hidden="true">
+    <defs>
+        <linearGradient id="g-tile" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0" stop-color="#142a19"/>
+            <stop offset="1" stop-color="#0d1c10"/>
+        </linearGradient>
+        <linearGradient id="g-puck" x1="0" y1="0" x2="1" y2="1">
+            <stop offset="0" stop-color="#2c5b40"/>
+            <stop offset="0.55" stop-color="#173322"/>
+            <stop offset="1" stop-color="#0e2115"/>
+        </linearGradient>
+        <linearGradient id="g-ring" x1="0" y1="0" x2="1" y2="1">
+            <stop offset="0" stop-color="#9DF5D7"/>
+            <stop offset="1" stop-color="#009B72"/>
+        </linearGradient>
+        <pattern id="p-coils" width="24" height="24" patternUnits="userSpaceOnUse">
+            <path d="M24 0H0V24" fill="none" stroke="#9DF5D7" stroke-opacity="0.07" stroke-width="1.5"/>
+        </pattern>
+        <filter id="fx-glow" x="-30%" y="-30%" width="160%" height="160%">
+            <feDropShadow dx="0" dy="0" stdDeviation="7" flood-color="#5DEFBF" flood-opacity="0.55"/>
+        </filter>
+        <filter id="fx-glow-red" x="-30%" y="-30%" width="160%" height="160%">
+            <feDropShadow dx="0" dy="0" stdDeviation="8" flood-color="#ff5a6b" flood-opacity="0.8"/>
+        </filter>
+        <filter id="fx-shadow" x="-30%" y="-30%" width="160%" height="170%">
+            <feDropShadow dx="0" dy="10" stdDeviation="9" flood-color="#000" flood-opacity="0.55"/>
+        </filter>
+    </defs>
+</svg>
+
+<div class="screen">
+    <div id="view-topbar"></div>
+
+    <main class="layout">
+        <section class="stage" aria-label="Cell">
+            <header class="stage-head">
+                <div>
+                    <h1>Lab automation <span>cell</span></h1>
+                    <p>3 × Meca500 · planar motor with 4 xBots</p>
+                </div>
+                <span class="live-pill" id="live-pill" title="Robots and xBots are drawn from their measured positions"><i></i>LIVE</span>
+            </header>
+            <div class="stations" id="stations"></div>
+            <div class="deck-wrap">
+                <svg id="deck" role="img" aria-label="Planar motor with four xBots"></svg>
+            </div>
+            <div class="overlay" id="overlay" hidden></div>
+        </section>
+
+        <section class="panel timeline" aria-label="Production cycle">
+            <div class="timeline-head">
+                <span class="eyebrow">Production cycle</span>
+                <span class="timeline-now" id="timeline-now"></span>
+            </div>
+            <div class="segments" id="segments"></div>
+        </section>
+
+        <aside class="side">
+            <section class="panel" aria-label="Cycle">
+                <div class="eyebrow">Current cycle</div>
+                <div class="ring-wrap">
+                    <svg viewBox="0 0 240 240">
+                        <circle class="ring-track" cx="120" cy="120" r="100"/>
+                        <circle class="ring-fill" id="ring-fill" cx="120" cy="120" r="100"
+                                transform="rotate(-90 120 120)" stroke-dasharray="0 629"/>
+                    </svg>
+                    <div class="ring-center">
+                        <span class="eyebrow" id="ring-label">Cycle</span>
+                        <span class="ring-number num" id="ring-number">—</span>
+                        <span class="ring-sub num" id="ring-sub"></span>
+                    </div>
+                </div>
+                <div class="kpis">
+                    <div class="kpi"><div class="eyebrow">Throughput</div><div class="value num" id="kpi-rate">—</div></div>
+                    <div class="kpi"><div class="eyebrow">Average</div><div class="value num" id="kpi-avg">—</div></div>
+                    <div class="kpi"><div class="eyebrow">Last cycle</div><div class="value num" id="kpi-last">—</div></div>
+                    <div class="kpi"><div class="eyebrow">Run time</div><div class="value num" id="kpi-run">—</div></div>
+                </div>
+            </section>
+            <section class="panel" aria-label="Activity">
+                <div class="eyebrow">Activity</div>
+                <ul class="feed" id="feed"></ul>
+            </section>
+        </aside>
+    </main>
+</div>
+
+<script src="/static/js/view-header.js"></script>
+<script src="/static/js/live.js"></script>
+<script src="view.js"></script>
+</body>
+</html>
